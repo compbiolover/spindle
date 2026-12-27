@@ -2503,4 +2503,12 @@ mod psl_tests {
         assert_eq!(rec.blocks, vec![[100, 130], [400, 460]]);
         assert_eq!(rec.strand.as_deref(), Some("-"));
     }
+    #[test]
+    fn scales_protein_blocks_on_forward_target() {
+        let line = "30\t0\t0\t0\t0\t0\t1\t270\t++\tprot2\t30\t0\t30\tchr1\t1000\t100\t460\t2\t10,20,\t0,10,\t100,400,";
+        let rec = parse_bed_line(line).expect("protein PSL line should parse");
+        assert_eq!((rec.pos, rec.end_pos), (100, 460));
+        assert_eq!(rec.blocks, vec![[100, 130], [400, 460]]);
+        assert_eq!(rec.strand.as_deref(), Some("+"));
+    }
 }
