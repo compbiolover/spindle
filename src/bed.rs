@@ -866,8 +866,12 @@ fn parse_psl_cols(cols: &[&str]) -> Option<BedIntervalRecord> {
         .zip(starts.iter())
         .map(|(&size, &start)| {
             let span = size.saturating_mul(scale);
-            let s = if target_minus { t_size.saturating_sub(start + span) } else { start };
-            [s, s + span]
+            let s = if target_minus {
+                t_size.saturating_sub(start.saturating_add(span))
+            } else {
+                start
+            };
+            [s, s.saturating_add(span)]
         })
         .collect();
     blocks.sort_unstable();
@@ -886,10 +890,10 @@ fn parse_psl_cols(cols: &[&str]) -> Option<BedIntervalRecord> {
 }
 
 fn parse_bed_cols(cols: &[&str]) -> Option<BedIntervalRecord> {
-    if cols.len() == 21 {
-        if let Some(record) = parse_psl_cols(cols) {
-            return Some(record);
-        }
+    if cols.len() == 21
+        && let Some(record) = parse_psl_cols(cols)
+    {
+        return Some(record);
     }
     let chrom = cols[0].trim().to_string();
     let pos: u64 = cols[1].trim().parse().ok()?;
@@ -2461,8 +2465,9 @@ mod collapse_tests {
 #[cfg(test)]
 mod psl_tests {
     use super::*;
+    use googletest::gtest;
 
-    #[test]
+    #[gtest]
     fn parses_psl_line_into_blocks() {
         let line = "100\t0\t0\t0\t0\t0\t1\t150\t+\tread1\t100\t0\t100\tchr1\t1000\t100\t350\t2\t50,50,\t0,50,\t100,300,";
         let rec = parse_bed_line(line).expect("PSL line should parse");
@@ -2473,12 +2478,13 @@ mod psl_tests {
         assert_eq!(rec.blocks, vec![[100, 150], [300, 350]]);
     }
 
-    #[test]
+    #[gtest]
     fn skips_psl_header_lines() {
         assert!(parse_bed_line("psLayout version 3").is_none());
         assert!(parse_bed_line("match\tmis- \trep. \tN's").is_none());
     }
-    #[test]
+
+    #[gtest]
     fn in_memory_loader_reads_psl_file() {
         let text = "psLayout version 3\n\
                     650\t0\t0\t0\t0\t0\t1\t3600\t-\tmrna_minus\t650\t0\t650\tchr20\t64444167\t10004000\t10008250\t2\t400,250,\t0,400,\t10004000,10008000,\n";
@@ -2487,7 +2493,8 @@ mod psl_tests {
         assert_eq!(recs.len(), 1);
         assert_eq!(recs[0].blocks, vec![[10_004_000, 10_004_400], [10_008_000, 10_008_250]]);
     }
-    #[test]
+
+    #[gtest]
     fn flips_blocks_for_translated_minus_target() {
         let line = "100\t0\t0\t0\t0\t0\t1\t150\t+-\ttx1\t100\t0\t100\tchr1\t1000\t100\t350\t2\t50,50,\t0,50,\t650,850,";
         let rec = parse_bed_line(line).expect("translated PSL line should parse");
@@ -2495,7 +2502,8 @@ mod psl_tests {
         assert_eq!(rec.blocks, vec![[100, 150], [300, 350]]);
         assert_eq!(rec.strand.as_deref(), Some("-"));
     }
-    #[test]
+
+    #[gtest]
     fn scales_protein_blocks_to_bases() {
         let line = "30\t0\t0\t0\t0\t0\t1\t270\t+-\tprot1\t30\t0\t30\tchr1\t1000\t100\t460\t2\t20,10,\t0,20,\t540,870,";
         let rec = parse_bed_line(line).expect("protein PSL line should parse");
@@ -2503,12 +2511,24 @@ mod psl_tests {
         assert_eq!(rec.blocks, vec![[100, 130], [400, 460]]);
         assert_eq!(rec.strand.as_deref(), Some("-"));
     }
-    #[test]
+
+    #[gtest]
     fn scales_protein_blocks_on_forward_target() {
         let line = "30\t0\t0\t0\t0\t0\t1\t270\t++\tprot2\t30\t0\t30\tchr1\t1000\t100\t460\t2\t10,20,\t0,10,\t100,400,";
         let rec = parse_bed_line(line).expect("protein PSL line should parse");
         assert_eq!((rec.pos, rec.end_pos), (100, 460));
         assert_eq!(rec.blocks, vec![[100, 130], [400, 460]]);
         assert_eq!(rec.strand.as_deref(), Some("+"));
+    }
+
+    #[gtest]
+    fn oversized_psl_blocks_do_not_overflow() {
+        for strand in ["+", "+-"] {
+            let line = format!(
+                "1\t0\t0\t0\t0\t0\t0\t0\t{strand}\tbad\t1\t0\t1\tchr1\t1000\t100\t350\t1\t50,\t0,\t{},",
+                u64::MAX
+            );
+            assert!(parse_bed_line(&line).is_some());
+        }
     }
 }
