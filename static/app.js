@@ -63871,6 +63871,39 @@ function bindEvents() {
   });
 }
 
+/**
+ * Registers the lightweight PWA service worker when running on a secure
+ * hosted origin with a web app manifest (skipped on standalone `file://`
+ * copies without a manifest link).
+ * @return {boolean} True if registration was initiated.
+ */
+function registerPwaServiceWorker() {
+  if (typeof navigator === 'undefined' || !navigator.serviceWorker ||
+      typeof navigator.serviceWorker.register !== 'function') {
+    return false;
+  }
+  if (typeof window === 'undefined' || !window.location) return false;
+  const proto = String(window.location.protocol || '');
+  const host = String(window.location.hostname || '').toLowerCase();
+  const isSecureOrigin =
+      proto === 'https:' || host === 'localhost' || host === '127.0.0.1';
+  if (!isSecureOrigin) return false;
+  if (typeof document === 'undefined' ||
+      typeof document.querySelector !== 'function' ||
+      !document.querySelector('link[rel="manifest"]')) {
+    return false;
+  }
+  try {
+    const reg = navigator.serviceWorker.register('sw.js', {scope: './'});
+    if (reg && typeof reg.catch === 'function') {
+      reg.catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 window.openOrFocusSplitPane = openOrFocusSplitPane;
 window.splitActiveLocusPane = splitActiveLocusPane;
 window.closeLocusPane = closeLocusPane;
@@ -63881,5 +63914,7 @@ window.reconcileLocusPanesDOM = reconcileLocusPanesDOM;
 window.setSvViewEnabled = setSvViewEnabled;
 window.toggleSvNormalMode = toggleSvNormalMode;
 window.activateBookmark = activateBookmark;
+window.registerPwaServiceWorker = registerPwaServiceWorker;
 
 initApp();
+registerPwaServiceWorker();

@@ -205,6 +205,7 @@ def build_standalone_html(
     default_preset: str = '',
     third_party_notices_path: pathlib.Path | None = None,
     forbidden_terms: list[str] | None = None,
+    include_pwa_links: bool = False,
 ) -> str:
   """Assembles the single-file standalone HTML document string."""
   html = index_html_path.read_text(encoding='utf-8')
@@ -223,6 +224,14 @@ def build_standalone_html(
 
   html = html.replace('href="/favicon.svg"', f'href="{favicon_data_uri}"')
   html = html.replace('src="/favicon.svg"', f'src="{favicon_data_uri}"')
+
+  if not include_pwa_links:
+    html = re.sub(
+        r'^[ \t]*<link\s+rel="(?:manifest|apple-touch-icon)"[^>]*>\r?\n?',
+        '',
+        html,
+        flags=re.MULTILINE,
+    )
 
   style_link_tag = '<link rel="stylesheet" href="/styles.css" />'
   if style_link_tag not in html:
@@ -382,6 +391,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
           'spindle_wasm_bin.wasm into (e.g. for container staging).'
       ),
   )
+  parser.add_argument(
+      '--include_pwa_links',
+      action='store_true',
+      help=(
+          'Keep <link rel="manifest"> and <link rel="apple-touch-icon"> in the '
+          'bundled HTML for hosted deployments (such as GitHub Pages or Docker)'
+          ' that serve manifest.webmanifest, sw.js, and PNG icons alongside '
+          'index.html.'
+      ),
+  )
   return parser.parse_args(argv)
 
 
@@ -417,6 +436,7 @@ def main(argv: list[str]) -> int:
       default_preset=args.default_preset,
       third_party_notices_path=notices_path,
       forbidden_terms=forbidden_terms,
+      include_pwa_links=args.include_pwa_links,
   )
   out_path = pathlib.Path(args.output_html)
   out_path.parent.mkdir(parents=True, exist_ok=True)

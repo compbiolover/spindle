@@ -31,7 +31,8 @@ wasm-bindgen \
 python3 bundle_standalone_html.py \
   --wasm_dir static \
   --default_preset grch38_hg38 \
-  --output_html spindle_standalone.html
+  --output_html spindle_standalone.html \
+  "$@"
 cp -f spindle_standalone.html static/spindle_standalone.html
 cp -f third_party/THIRD_PARTY_NOTICES.txt static/third_party_notices.txt
 

@@ -81,10 +81,15 @@ jobs:
 
       - name: Build standalone HTML bundle
         run: |
-          ./build_wasm.sh
+          ./build_wasm.sh --include_pwa_links
           test -s spindle_standalone.html
           mkdir -p _site
           cp spindle_standalone.html _site/index.html
+          cp static/manifest.webmanifest _site/manifest.webmanifest
+          cp static/sw.js _site/sw.js
+          cp static/favicon.svg _site/favicon.svg
+          cp static/icon-192.png _site/icon-192.png
+          cp static/icon-512.png _site/icon-512.png
           touch _site/.nojekyll
 
       - name: Upload GitHub Pages artifact

@@ -20403,6 +20403,293 @@ describe('Chromosome Cytoband Ideogram Staining & Reference Resolution', () => {
        assert.ok(sheetHtml.includes('is-incomplete'));
        assert.ok(sheetHtml.includes('Incomplete'));
      });
+
+  it('provides valid PWA manifest, PNG icons, and safe service worker registration',
+     async () => {
+       const staticDir = path.join(ROOT_DIR, 'static');
+       const manifestRaw =
+           fs.readFileSync(path.join(staticDir, 'manifest.webmanifest'), 'utf8');
+       const manifest = JSON.parse(manifestRaw);
+       assert.strictEqual(manifest.display, 'standalone');
+       assert.strictEqual(manifest.start_url, './');
+       assert.strictEqual(manifest.scope, './');
+       assert.strictEqual(manifest.short_name, 'Spindle');
+       assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+
+       const pngDims = (buf) => {
+         assert.strictEqual(buf.subarray(0, 8).toString('hex'),
+                            '89504e470d0a1a0a');
+         return {width: buf.readUInt32BE(16), height: buf.readUInt32BE(20)};
+       };
+       for (const icon of manifest.icons) {
+         const iconPath = path.join(staticDir, icon.src);
+         assert.ok(fs.existsSync(iconPath), `Missing icon file ${icon.src}`);
+         const dims = pngDims(fs.readFileSync(iconPath));
+         assert.strictEqual(`${dims.width}x${dims.height}`, icon.sizes);
+       }
+
+       const indexHtml =
+           fs.readFileSync(path.join(staticDir, 'index.html'), 'utf8');
+       assert.ok(indexHtml.includes(
+           'rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials"'));
+       assert.ok(indexHtml.includes('rel="apple-touch-icon" href="icon-192.png"'));
+
+       // Service worker registration runs only on secure origins with a manifest.
+       const env = createBrowserEnv();
+       const {context} = env;
+       const swCalls = [];
+       context.navigator = {
+         serviceWorker: {
+           register: (url, opts) => {
+             swCalls.push({url, opts});
+             return Promise.resolve({});
+           },
+         },
+       };
+       const origQuerySelector = context.document.querySelector;
+       context.document.querySelector = (sel) =>
+           sel === 'link[rel="manifest"]' ? {rel: 'manifest'} : null;
+       context.window.location = {
+         protocol: 'https:',
+         hostname: 'google.github.io',
+       };
+       assert.strictEqual(context.window.registerPwaServiceWorker(), true);
+       assert.strictEqual(swCalls.length, 1);
+       assert.strictEqual(swCalls[0].url, 'sw.js');
+       assert.strictEqual(swCalls[0].opts.scope, './');
+
+       // Skips registration on file:// and when no manifest link is present.
+       context.window.location = {protocol: 'file:', hostname: ''};
+       assert.strictEqual(context.window.registerPwaServiceWorker(), false);
+       context.window.location = {protocol: 'https:', hostname: 'google.github.io'};
+       context.document.querySelector = () => null;
+       assert.strictEqual(context.window.registerPwaServiceWorker(), false);
+       context.document.querySelector = origQuerySelector;
+
+       // Evaluate sw.js in a minimal Worker sandbox and confirm install/fetch guards.
+       const swSource = fs.readFileSync(path.join(staticDir, 'sw.js'), 'utf8');
+       const listeners = {};
+       const cacheStore = new Map();
+       const fetchedUrls = [];
+       let skipWaitingCount = 0;
+       let responded = false;
+       let fetchImpl = async (reqOrUrl) => {
+         const url = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl.url;
+         fetchedUrls.push(url);
+         const resp = {
+           ok: true,
+           status: 200,
+           type: 'basic',
+           redirected: false,
+           body: `cached:${url}`,
+           clone: () => ({...resp}),
+         };
+         return resp;
+       };
+       const swCtx = {
+         URL,
+         Promise,
+         Response: class FakeResponse {
+           constructor(body, init) {
+             this.body = body;
+             this.status = init && init.status || 200;
+           }
+         },
+         caches: {
+           keys: async () => ['spindle-shell-v0', 'spindle-shell-v1'],
+           delete: async () => true,
+           open: async () => ({
+             put: async (key, val) => {
+               const k = typeof key === 'string' ? key : key.url;
+               cacheStore.set(k, val);
+             },
+           }),
+           match: async (key) => {
+             const k = typeof key === 'string' ? key : key.url;
+             return cacheStore.get(k);
+           },
+         },
+         location: {
+           origin: 'https://example.com',
+           hostname: 'example.com',
+           href: 'https://example.com/sw.js',
+         },
+         registration: {scope: 'https://example.com/'},
+         skipWaiting: () => {
+           skipWaitingCount += 1;
+         },
+         clients: {claim: async () => {}},
+         addEventListener: (ev, fn) => {
+           listeners[ev] = fn;
+         },
+         fetch: (reqOrUrl) => fetchImpl(reqOrUrl),
+       };
+       swCtx.self = swCtx;
+       vm.runInNewContext(swSource, swCtx);
+       assert.strictEqual(typeof listeners.install, 'function');
+       assert.strictEqual(typeof listeners.activate, 'function');
+       assert.strictEqual(typeof listeners.fetch, 'function');
+
+       // Non-github.io hosts must not precache on install or intercept fetch.
+       let nonGhWaitUntilCalled = false;
+       listeners.install({
+         waitUntil: () => {
+           nonGhWaitUntilCalled = true;
+         },
+       });
+       assert.strictEqual(nonGhWaitUntilCalled, false);
+       assert.strictEqual(skipWaitingCount, 1);
+       assert.strictEqual(fetchedUrls.length, 0);
+       assert.strictEqual(cacheStore.size, 0);
+
+       listeners.fetch({
+         request: {
+           method: 'GET',
+           mode: 'navigate',
+           url: 'https://example.com/',
+           headers: new Map(),
+         },
+         respondWith: () => {
+           responded = true;
+         },
+       });
+       assert.strictEqual(responded, false);
+
+       // github.io host precaches the app shell on install so immediate offline
+       // launches after first-visit install serve the cached shell, not 503.
+       swCtx.location = {
+         origin: 'https://google.github.io',
+         hostname: 'google.github.io',
+         href: 'https://google.github.io/spindle/sw.js',
+       };
+       swCtx.registration = {scope: 'https://google.github.io/spindle/'};
+       let installWaitPromise = null;
+       listeners.install({
+         waitUntil: (p) => {
+           installWaitPromise = p;
+         },
+       });
+       assert.ok(installWaitPromise, 'Expected install to call event.waitUntil');
+       await installWaitPromise;
+       assert.strictEqual(skipWaitingCount, 2);
+       assert.deepStrictEqual(
+           [...cacheStore.keys()].sort(),
+           [
+             'https://google.github.io/spindle/',
+             'https://google.github.io/spindle/favicon.svg',
+             'https://google.github.io/spindle/icon-192.png',
+             'https://google.github.io/spindle/icon-512.png',
+             'https://google.github.io/spindle/manifest.webmanifest',
+           ],
+       );
+
+       // Simulate offline launch immediately after install (no online reload).
+       const onlineFetchImpl = fetchImpl;
+       fetchImpl = async () => {
+         throw new Error('offline');
+       };
+       let offlineNavPromise = null;
+       listeners.fetch({
+         request: {
+           method: 'GET',
+           mode: 'navigate',
+           url: 'https://google.github.io/spindle/?preset=grch38_hg38',
+           headers: new Map(),
+         },
+         respondWith: (p) => {
+           offlineNavPromise = p;
+         },
+       });
+       assert.ok(offlineNavPromise);
+       const offlineNavResp = await offlineNavPromise;
+       assert.strictEqual(offlineNavResp.status, 200);
+       assert.strictEqual(
+           offlineNavResp.body, 'cached:https://google.github.io/spindle/');
+
+       let offlineManifestPromise = null;
+       listeners.fetch({
+         request: {
+           method: 'GET',
+           mode: 'cors',
+           url: 'https://google.github.io/spindle/manifest.webmanifest',
+           headers: new Map(),
+         },
+         respondWith: (p) => {
+           offlineManifestPromise = p;
+         },
+       });
+       assert.ok(offlineManifestPromise);
+       const offlineManifestResp = await offlineManifestPromise;
+       assert.strictEqual(offlineManifestResp.status, 200);
+       assert.strictEqual(
+           offlineManifestResp.body,
+           'cached:https://google.github.io/spindle/manifest.webmanifest');
+
+       // Partial precache failures or redirected responses must not block
+       // install or poison the cache.
+       cacheStore.clear();
+       fetchImpl = async (reqOrUrl) => {
+         const url = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl.url;
+         if (url.endsWith('favicon.svg')) {
+           throw new Error('transient failure');
+         }
+         if (url.endsWith('icon-512.png')) {
+           return {ok: true, status: 200, type: 'basic', redirected: true};
+         }
+         return {
+           ok: true,
+           status: 200,
+           type: 'basic',
+           redirected: false,
+           body: `cached:${url}`,
+           clone: () => ({}),
+         };
+       };
+       installWaitPromise = null;
+       listeners.install({
+         waitUntil: (p) => {
+           installWaitPromise = p;
+         },
+       });
+       await installWaitPromise;
+       assert.strictEqual(skipWaitingCount, 3);
+       assert.strictEqual(
+           cacheStore.has('https://google.github.io/spindle/'), true);
+       assert.strictEqual(
+           cacheStore.has('https://google.github.io/spindle/favicon.svg'),
+           false);
+       assert.strictEqual(
+           cacheStore.has('https://google.github.io/spindle/icon-512.png'),
+           false);
+
+       // github.io host intercepts shell navigation, but skips Range requests.
+       fetchImpl = onlineFetchImpl;
+       listeners.fetch({
+         request: {
+           method: 'GET',
+           mode: 'cors',
+           url: 'https://google.github.io/spindle/data.bam',
+           headers: new Map([['range', 'bytes=0-1023']]),
+         },
+         respondWith: () => {
+           responded = true;
+         },
+       });
+       assert.strictEqual(responded, false);
+
+       listeners.fetch({
+         request: {
+           method: 'GET',
+           mode: 'navigate',
+           url: 'https://google.github.io/spindle/?preset=grch38_hg38',
+           headers: new Map(),
+         },
+         respondWith: (p) => {
+           responded = Boolean(p);
+         },
+       });
+       assert.strictEqual(responded, true);
+     });
 });
 
 for (const suite of registeredSuites) {

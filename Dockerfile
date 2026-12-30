@@ -65,7 +65,7 @@ RUN set -eux; \
     fi; \
     cargo install --locked --root /usr/local wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}"
 
-RUN ./build_wasm.sh
+RUN ./build_wasm.sh --include_pwa_links
 
 FROM debian:trixie-slim
 
@@ -79,6 +79,11 @@ RUN apt-get update && \
     mkdir -p /usr/share/spindle /data
 
 COPY --from=builder /src/spindle_standalone.html /usr/share/spindle/spindle_standalone.html
+COPY --from=builder /src/static/manifest.webmanifest /usr/share/spindle/manifest.webmanifest
+COPY --from=builder /src/static/sw.js /usr/share/spindle/sw.js
+COPY --from=builder /src/static/favicon.svg /usr/share/spindle/favicon.svg
+COPY --from=builder /src/static/icon-192.png /usr/share/spindle/icon-192.png
+COPY --from=builder /src/static/icon-512.png /usr/share/spindle/icon-512.png
 COPY --from=builder /src/static/ /usr/share/spindle/static/
 COPY --from=builder /src/LICENSE /usr/share/spindle/LICENSE
 
